@@ -15,6 +15,13 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Warm earlywood colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_latewood_cue:"Maximum dark latewood cue",
+  minimum_half_radials:"Minimum radial pixels per half", pith_objective:"Pith adoption objective",
+  nominal_radius_mm:"Nominal radius (mm)", radius_tolerance_mm:"Radius tolerance (±mm)",
+  half_split_row:"Half split row", qualified_candidates:"Qualified candidates",
+  stations_beyond_tolerance:"Stations beyond tolerance", largest_abs_departure_mm:"Largest radius departure (mm)",
+  arc_confirmed:"Arc confirmed", upper_radials:"Upper-half radials", lower_radials:"Lower-half radials",
+  combined_radials:"Combined radials", weaker_half_radials:"Weaker-half radials",
+  within_tolerance:"Within tolerance", departure_mm:"Departure (mm)", out_of_tolerance:"Out of tolerance",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#162f35,#205563,#469183,#b4be92,#f7d9a9)",
@@ -254,7 +261,7 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes), pith_objective:["combined","balanced"]};
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -280,6 +287,7 @@ function updateFields() {
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   updateSavedBandField();
+  updateSavedPithField();
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
     classify:{training:[{land:"latewood",points:[[36,58],[52,58],[52,74],[36,74]]},
@@ -288,6 +296,7 @@ function updateFields() {
     "latewood-candidates":{points:[[39,145],[398,145]]},
     "ring-cadence":{points:[[39,145],[398,145]]},
     "growth-radius":{points:[[288,116],[289,144],[288,172]]},
+    "wood-rays":{pith_candidates:[[-37,145],[-18,151]]},
     "ring-boundary":{x:181,y:145,after_column:183},
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
@@ -366,6 +375,36 @@ function useSavedBand(params) {
   params.after_column = candidate.after_column;
 }
 
+function updateSavedPithField() {
+  const active = operation() === "growth-radius";
+  element("saved-pith-field").hidden = !active;
+  element("arc-spec").hidden = !active;
+  if (!active) return;
+  const select = element("saved-pith");
+  const previous = select.value;
+  const available = state.results.filter(item => item.operation === "wood-rays" && item.report.adopted_pith);
+  select.replaceChildren(option("", "Use typed pith coordinates"), ...available.map(item => {
+    const [x,y] = item.report.adopted_pith.position;
+    return option(item.id, item.report.captures[0].name + " · pith (" + x + ", " + y + ")");
+  }));
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedPith(params) {
+  const id = element("saved-pith").value;
+  if (!id) return;
+  const item = state.results.find(result => result.id === id);
+  const source = state.captures.find(capture => capture.id === item?.captures[0]);
+  const adopted = item?.report.adopted_pith;
+  const current = state.current;
+  if (!source || !adopted || adopted.grid[0] !== current.height || adopted.grid[1] !== current.width
+      || Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005
+      || source.measurement.orientation !== current.measurement.orientation) {
+    throw new Error("Choose an adopted pith recorded on the same grid, scale and orientation.");
+  }
+  [params.pith_x,params.pith_y] = adopted.position;
+}
+
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
@@ -394,6 +433,13 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "ring-boundary") useSavedBand(params);
+  if (operation() === "growth-radius") {
+    useSavedPith(params);
+    const nominal = element("nominal-radius").value;
+    const tolerance = element("radius-tolerance").value;
+    if (nominal !== "") params.nominal_radius_mm = Number(nominal);
+    if (tolerance !== "") params.radius_tolerance_mm = Number(tolerance);
+  }
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
@@ -495,6 +541,7 @@ async function listFindings() {
   element("result-count").textContent = data.results.length || "";
   paintFindings();
   updateSavedBandField();
+  updateSavedPithField();
 }
 function paintFindings() {
   const choices = state.results.map(item => {

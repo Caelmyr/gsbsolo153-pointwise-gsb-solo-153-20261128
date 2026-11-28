@@ -115,6 +115,11 @@
       <div id="other-captures" class="field"></div>
       <div id="parameter-fields"></div>
       <label id="saved-band-field" class="field" hidden>Saved latewood finding<select id="saved-band" aria-label="Saved latewood finding"></select></label>
+      <label id="saved-pith-field" class="field" hidden>Saved pith finding<select id="saved-pith" aria-label="Saved pith finding"></select></label>
+      <div id="arc-spec" hidden>
+        <label class="field">Nominal arc radius (mm)<input id="nominal-radius" type="number" step="any" min="0"></label>
+        <label class="field">Radius tolerance (±mm)<input id="radius-tolerance" type="number" step="any" min="0"></label>
+      </div>
       <div id="control-patches" hidden></div>
       <details><summary>Additional parameters</summary><label>Advanced options (JSON)<textarea id="advanced" rows="4" placeholder="{}"></textarea></label></details>
       <div class="tool-actions"><button id="preview" disabled>Preview</button><button id="save" class="primary" disabled>Save finding</button></div>

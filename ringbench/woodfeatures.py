@@ -1,5 +1,7 @@
 """Optical ray, resin and split measurements for original wood photographs."""
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.ndimage import binary_dilation, find_objects, label, sobel
 
@@ -7,13 +9,35 @@ from .colour import local_average, luminance_from_frame, rgb_lab
 from .cover import area_mm2, share, summaries
 from .spatial import read_polygon
 from .texture import tensor
-from .values import integer, rounded, value_range
+from .values import InputError, integer, member, point, rounded, sequence, value_range
 
 
-def radial_rays(frame, params):
-    outline, area = read_polygon(params.get("points"), frame.shape)
-    x0 = value_range(params.get("pith_x", 0), "Pith reference column (px)", -5000, 5000)
-    y0 = value_range(params.get("pith_y", frame.shape[0]/2), "Pith reference row (px)", -5000, 5000)
+PITH_OBJECTIVES = ("combined", "balanced")
+
+
+@dataclass(frozen=True)
+class OrientationField:
+    """Visible local orientation evidence, independent of any pith reference."""
+
+    tolerance: float
+    contrast: float
+    enough: np.ndarray
+    native: np.ndarray
+    coherence: np.ndarray
+    strength: np.ndarray
+    track: np.ndarray
+    yy: np.ndarray
+    xx: np.ndarray
+
+    def reading(self, area, x0, y0):
+        radial = (np.degrees(np.arctan2(self.yy-y0, self.xx-x0)))%180
+        deviation = np.abs((self.track-radial+90)%180-90)
+        original = self.native & self.enough & area & (np.hypot(self.yy-y0, self.xx-x0)>1)
+        eligible = original & (self.coherence >= self.contrast) & (self.strength > .00005)
+        return deviation, original, eligible, eligible & (deviation <= self.tolerance)
+
+
+def orientation_field(frame, params):
     tolerance = value_range(params.get("angular_tolerance", 24), "Maximum radial departure (degrees)", 1, 89)
     radius = value_range(params.get("radius", 4), "Ray neighbourhood (px)", 1, 25)
     contrast = value_range(params.get("minimum_coherence", .60), "Minimum visible orientation coherence", .01, 1)
@@ -21,18 +45,88 @@ def radial_rays(frame, params):
     smooth, regular = local_average(light, native, 1.2, .85)
     track, coherence, enough, strength = tensor(sobel(smooth, axis=1)/8, sobel(smooth, axis=0)/8, native&regular, radius)
     yy, xx = np.indices(frame.shape)
-    radial = (np.degrees(np.arctan2(yy-y0, xx-x0)))%180
-    deviation = np.abs((track-radial+90)%180-90)
-    original = native & enough & area & (np.hypot(yy-y0, xx-x0)>1)
-    eligible = original & (coherence >= contrast) & (strength > .00005)
-    coherent = eligible & (deviation <= tolerance)
+    return OrientationField(tolerance, contrast, enough, native, coherence, strength, track, yy, xx)
+
+
+def radial_rays(frame, params):
+    if params.get("pith_candidates") is not None:
+        return compare_piths(frame, params)
+    outline, area = read_polygon(params.get("points"), frame.shape)
+    x0 = value_range(params.get("pith_x", 0), "Pith reference column (px)", -5000, 5000)
+    y0 = value_range(params.get("pith_y", frame.shape[0]/2), "Pith reference row (px)", -5000, 5000)
+    field = orientation_field(frame, params)
+    deviation, original, eligible, coherent = field.reading(area, x0, y0)
     return {
         "title": "Wood-ray orientation", "annotation": outline.tolist(),
         "statistics": {"measured_pixels": int(original.sum()), "oriented_pixels": int(eligible.sum()),
                        "radial_pixels": int(coherent.sum()), "radial_fraction": share(coherent.sum(), eligible.sum()),
                        "median_radial_departure": rounded(np.median(deviation[eligible]), 4) if eligible.any() else None},
         "legend": "Visible local image orientations close to the radial pith reference; other aligned wood features can give a similar reading.",
-    }, {"main": np.where(eligible, deviation, np.nan), "support": original, "ripple": coherent, "coherence": coherence}
+    }, {"main": np.where(eligible, deviation, np.nan), "support": original, "ripple": coherent, "coherence": field.coherence}
+
+
+def compare_piths(frame, params):
+    outline, area = read_polygon(params.get("points"), frame.shape)
+    marked = [point(item, "Pith candidate") for item in sequence(params.get("pith_candidates"), "Pith candidates", 2, 6)]
+    if len({(round(x, 6), round(y, 6)) for x, y in marked}) != len(marked):
+        raise InputError("Pith candidates must be distinct positions.")
+    minimum = integer(params.get("minimum_half_radials", 1), "Minimum radial original pixels per rectangle half", 1, 100000000)
+    objective = member(params.get("pith_objective", "combined"), PITH_OBJECTIVES, "Pith adoption objective")
+    field = orientation_field(frame, params)
+    rows = np.flatnonzero(area.any(axis=1))
+    if not rows.size:
+        raise InputError("The measurement area covers no original image rows.")
+    middle = (int(rows[0])+int(rows[-1]))/2
+    upper = field.yy <= middle
+    entries = []
+    for x0, y0 in marked:
+        planes = field.reading(area, x0, y0)
+        coherent = planes[3]
+        entries.append({
+            "position": [x0, y0], "planes": planes,
+            "upper": int((coherent & upper).sum()), "lower": int((coherent & ~upper).sum()),
+        })
+
+    def score(entry):
+        weaker = min(entry["upper"], entry["lower"])
+        combined = entry["upper"]+entry["lower"]
+        return (weaker, combined) if objective == "balanced" else (combined, weaker)
+
+    qualified = [entry for entry in entries if entry["upper"] >= minimum and entry["lower"] >= minimum]
+    adopted = max(qualified, key=score, default=None)
+    shown = adopted if adopted is not None else max(entries, key=score)
+    piths = [
+        {
+            "candidate": index, "position": [rounded(v, 3) for v in entry["position"]],
+            "upper_radials": entry["upper"], "lower_radials": entry["lower"],
+            "combined_radials": entry["upper"]+entry["lower"],
+            "weaker_half_radials": min(entry["upper"], entry["lower"]),
+            "qualifies": entry["upper"] >= minimum and entry["lower"] >= minimum,
+            "adopted": entry is adopted,
+        }
+        for index, entry in enumerate(entries, start=1)
+    ]
+    if adopted is None:
+        adopted_pith = None
+        reason = f"No marked pith reaches {minimum} radial original pixels in both rectangle halves; no pith is adopted."
+    else:
+        position = [rounded(v, 3) for v in adopted["position"]]
+        adopted_pith = {"position": position, "objective": objective, "grid": list(frame.shape)}
+        reason = (f"Adopted pith ({position[0]}, {position[1]}) by the {objective} objective with "
+                  f"{min(adopted['upper'], adopted['lower'])} radial original pixels in its weaker rectangle half.")
+    deviation, original, eligible, coherent = shown["planes"]
+    return {
+        "title": "Wood-ray orientation", "annotation": outline.tolist(),
+        "statistics": {"measured_pixels": int(original.sum()), "oriented_pixels": int(eligible.sum()),
+                       "radial_pixels": int(coherent.sum()), "radial_fraction": share(coherent.sum(), eligible.sum()),
+                       "median_radial_departure": rounded(np.median(deviation[eligible]), 4) if eligible.any() else None,
+                       "half_split_row": rounded(middle, 3), "minimum_half_radials": minimum,
+                       "qualified_candidates": len(qualified)},
+        "piths": piths, "adopted_pith": adopted_pith,
+        "decision": {"usable": adopted is not None, "reason": reason},
+        "legend": "Radial original pixels of each marked pith, counted separately in the upper and lower halves of "
+                  "the measured rectangle; other aligned wood features can give a similar reading.",
+    }, {"main": np.where(eligible, deviation, np.nan), "support": original, "ripple": coherent, "coherence": field.coherence}
 
 
 def resin_marks(frame, params):
