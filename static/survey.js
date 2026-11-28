@@ -10,6 +10,8 @@ const labels = {
   second_shift_x:"Second photo horizontal shift (px)", second_shift_y:"Second photo vertical shift (px)",
   maximum_band_luminance:"Maximum latewood light", minimum_band_stations:"Minimum sampled band width",
   minimum_earlywood_luminance:"Minimum earlywood light", following_width_px:"Following window (px)",
+  minimum_paired_pixels:"Required paired original pixels", maximum_conflict_share:"Maximum conflict share",
+  candidate_policy:"Candidate preference", slit:"Slit rectangle", overlap_result:"Saved overlap finding",
   descriptor:"Image cue", radius:"Sampling radius (px)", gain_limit:"Maximum channel gain",
   max_conflict:"Maximum luminance difference", delta_light:"Luminance change limit",
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
@@ -254,9 +256,13 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {
+    descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes),
+    candidate_policy:["paired","conflict"],
+  };
+  const entries = {candidate_policy:{paired:"Keep the most original pairs",conflict:"Keep the fewest conflicts"}};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(value, entries[key]?.[value] || value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -280,8 +286,10 @@ function updateFields() {
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   updateSavedBandField();
+  updateSavedOverlapField();
   const examples = {
-    overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
+    overlap: {candidates:[0,6]},
+    "light-compare": {slit:[[201,100],[203,160]]},
     classify:{training:[{land:"latewood",points:[[36,58],[52,58],[52,74],[36,74]]},
                         {land:"earlywood",points:[[253,58],[272,58],[272,74],[253,74]]}]},
     scale:{references:[{points:[[30,278],[62,278]],length_mm:.64}]},
@@ -366,6 +374,44 @@ function useSavedBand(params) {
   params.after_column = candidate.after_column;
 }
 
+function updateSavedOverlapField() {
+  const active = operation() === "light-compare";
+  const field = element("saved-overlap-field");
+  field.hidden = !active;
+  if (!active) return;
+  const select = element("saved-overlap");
+  const previous = select.value;
+  const available = state.results.filter(item => item.operation === "overlap" && item.report.adopted);
+  select.replaceChildren(option("", "Use the shift above"), ...available.map(item => {
+    const adopted = item.report.adopted;
+    return option(item.id, item.report.captures[1].name + " · " + adopted.horizontal_px + " px · " + adopted.conflict_share + " conflicts");
+  }));
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedOverlap(params) {
+  const id = element("saved-overlap").value;
+  if (!id) return null;
+  const item = state.results.find(result => result.id === id);
+  const source = item && state.captures.find(capture => capture.id === item.captures[0]);
+  const current = state.current;
+  const adopted = item?.report.adopted;
+  if (!source || !adopted) throw new Error("Choose a saved Adjacent fragment overlap finding.");
+  const second = state.captures.find(capture => capture.id === item.captures[1]);
+  if (!second || second.id !== element("secondary")?.value) {
+    throw new Error("Choose the saved overlap's second capture as this comparison's second capture.");
+  }
+  if (Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005
+      || source.measurement.orientation !== current.measurement.orientation) {
+    throw new Error("Choose an original or repeat capture with the same scale and orientation.");
+  }
+  if (!params.slit) {
+    throw new Error("Mark the rectangle around the slit (two opposite corners) to check its central column.");
+  }
+  params.overlap_result = id;
+  return adopted.horizontal_px;
+}
+
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
@@ -386,14 +432,22 @@ function inputForMeasurement(save) {
     Object.assign(params, advanced);
   }
   if (state.points.length) {
+    const rectangleSlit = operation() === "light-compare" && [2,4].includes(state.points.length);
     if (tool.drawing === "pair" && state.points.length !== 2) throw new Error("Mark two locations on the image.");
     if (tool.drawing === "line" && state.points.length < 2) throw new Error("Mark at least two profile points.");
-    if (tool.drawing === "polygon" && state.points.length < 3) throw new Error("Mark at least three polygon vertices.");
+    if (tool.drawing === "polygon" && state.points.length < 3 && !rectangleSlit) throw new Error("Mark at least three polygon vertices.");
     if (tool.drawing === "pair") params.markers = state.points;
     else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
+    else if (rectangleSlit) params.slit = state.points;
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "ring-boundary") useSavedBand(params);
+  if (operation() === "light-compare") {
+    useSavedOverlap(params);
+    if (params.slit && !params.overlap_result && !element("saved-overlap").value) {
+      notice("This slit check uses the shift above. Select the saved overlap finding to use its adopted position.");
+    }
+  }
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
@@ -495,6 +549,7 @@ async function listFindings() {
   element("result-count").textContent = data.results.length || "";
   paintFindings();
   updateSavedBandField();
+  updateSavedOverlapField();
 }
 function paintFindings() {
   const choices = state.results.map(item => {

@@ -6,7 +6,7 @@ import numpy as np
 
 from .colour import luminance_from_frame
 from .spatial import distance_to_invalid, image_grid, sample
-from .values import InputError, mapping, member, rounded, sequence, value_range
+from .values import InputError, integer, mapping, member, rounded, sequence, value_range
 
 
 @dataclass(frozen=True)
@@ -18,19 +18,25 @@ class Tile:
     confidence: float
 
 
-def tile_set(frames, parameters):
+def tile_set(frames, parameters, second_x=None):
     if not 2 <= len(frames) <= 12:
         raise InputError("The section photo overlap needs two to twelve capture tiles.")
-    coordinates = sequence(parameters.get("tiles"), "Tile positions", len(frames), len(frames))
+    if second_x is not None and parameters.get("tiles") is None:
+        coordinates = [{"x": 0, "y": parameters.get("second_y", 0)} for _ in frames]
+    else:
+        coordinates = sequence(parameters.get("tiles"), "Tile positions", len(frames), len(frames))
     reference = frames[0]
     search_limit = max(reference.shape) * 1.75
     target_scale = reference.metadata.mm_per_pixel
     results = []
-    for frame, values in zip(frames, coordinates, strict=True):
+    for index, (frame, values) in enumerate(zip(frames, coordinates, strict=True)):
         entry = mapping(values, "Tile position")
         if abs(frame.metadata.mm_per_pixel / target_scale - 1.0) > 0.02:
             raise InputError("Tiles must have comparable section pixel scales (within two percent).")
-        x = value_range(entry.get("x", 0), "Tile position x (px)", -search_limit, search_limit)
+        if second_x is not None and index == 1:
+            x = value_range(second_x, "Second fragment horizontal position (px)", -search_limit, search_limit)
+        else:
+            x = value_range(entry.get("x", 0), "Tile position x (px)", -search_limit, search_limit)
         y = value_range(entry.get("y", 0), "Tile position y (px)", -search_limit, search_limit)
         weight = value_range(entry.get("confidence", 1.0), "Frame confidence", 0.1, 1.0)
         data, support = luminance_from_frame(frame)
@@ -99,8 +105,8 @@ def _support_diagnostics(valid, patches, rejected):
     }
 
 
-def assemble_survey(frames, params):
-    tiles = tile_set(frames, params)
+def _assembly(frames, params, second_x=None):
+    tiles = tile_set(frames, params, second_x)
     low_x, low_y, extent = survey_extent(tiles)
     sampling = value_range(params.get("min_support", 0.98), "Required tile support", 0.5, 1)
     feather = value_range(params.get("feather_px", 10), "Feathering distance", 2, 90)
@@ -144,9 +150,10 @@ def assemble_survey(frames, params):
     fully_valid = np.isfinite(combined)
     anchor = frames[0].shape
     slice_for_anchor = lambda array: _cut_anchor(array, low_x, low_y, anchor)
+    statistics = _support_diagnostics(fully_valid, series, inconsistent)
     report = {
         "title": "Adjacent fragment overlap",
-        "statistics": _support_diagnostics(fully_valid, series, inconsistent),
+        "statistics": statistics,
         "extent": {"left": int(low_x), "top": int(low_y), "width": int(extent[1]), "height": int(extent[0])},
         "tiles": [
             {"name": tile.name, "tile": i, "x": tile.offset[0], "y": tile.offset[1], "confidence": tile.confidence,
@@ -161,4 +168,82 @@ def assemble_survey(frames, params):
         "uncertain": slice_for_anchor(inconsistent), "contributors": slice_for_anchor(count),
         "disagreement": slice_for_anchor(disagreement), "dominant_tile": slice_for_anchor(best_source.astype(int) + 1),
     }
+    diagnostics = {
+        "horizontal_px": float(tiles[1].offset[0]) if len(tiles) > 1 else None,
+        "paired_pixels": int(statistics["shared_pixels"]),
+        "conflicting_pixels": int(statistics["conflicting_pixels"]),
+    }
+    return report, arrays, diagnostics
+
+
+def _candidate_survey(frames, params):
+    if len(frames) != 2:
+        raise InputError("The two measured horizontal positions describe exactly two capture fragments.")
+    extent_limit = max(frames[0].shape) * 1.75
+    measured = sequence(params.get("candidates"), "Measured horizontal positions", 2, 2)
+    positions = sorted({integer(item, "Measured horizontal position (px)", -extent_limit, extent_limit) for item in measured})
+    if len(positions) != 2:
+        raise InputError("Enter two different measured horizontal positions for the second fragment.")
+    paired_limit = integer(params.get("minimum_paired_pixels", 4), "Required paired original pixels", 1, 4000000)
+    share_limit = value_range(params.get("maximum_conflict_share", .25), "Maximum conflict share of paired pixels", 0, 1)
+    preference = member(params.get("candidate_policy", "paired"), ("paired", "conflict"), "Candidate preference")
+    evaluated = []
+    for position in positions:
+        report, arrays, diagnostics = _assembly(frames, params, position)
+        share = diagnostics["conflicting_pixels"] / diagnostics["paired_pixels"] if diagnostics["paired_pixels"] else None
+        qualifies = diagnostics["paired_pixels"] >= paired_limit and share is not None and share <= share_limit
+        evaluated.append(
+            {
+                "horizontal_px": position, "paired_pixels": diagnostics["paired_pixels"],
+                "conflicting_pixels": diagnostics["conflicting_pixels"], "conflict_share": share,
+                "meets_limits": bool(qualifies), "report": report, "arrays": arrays,
+            }
+        )
+    failing = [item for item in evaluated if not item["meets_limits"]]
+    if failing:
+        measured_text = ", ".join(
+            f"{item['horizontal_px']:g} px ({item['paired_pixels']} paired, "
+            f"{item['conflicting_pixels']} conflicts, share {rounded(item['conflict_share'] or 0, 4)})"
+            for item in evaluated
+        )
+        raise InputError(
+            "Both measured horizontal positions must meet the paired pixel and conflict share limits. "
+            f"Measured: {measured_text}."
+        )
+    if preference == "conflict":
+        adopted = min(evaluated, key=lambda item: (item["conflicting_pixels"], -item["paired_pixels"], item["horizontal_px"]))
+    else:
+        adopted = max(evaluated, key=lambda item: (item["paired_pixels"], -item["conflicting_pixels"], -item["horizontal_px"]))
+    report, arrays = adopted["report"], adopted["arrays"]
+    report["statistics"].update(
+        {"paired_pixels": adopted["paired_pixels"], "conflict_share": rounded(adopted["conflict_share"], 5)}
+    )
+    report["candidates"] = [
+        {
+            "horizontal_px": item["horizontal_px"], "paired_pixels": item["paired_pixels"],
+            "conflicting_pixels": item["conflicting_pixels"], "conflict_share": rounded(item["conflict_share"], 5),
+            "meets_limits": item["meets_limits"], "adopted": item is adopted,
+        }
+        for item in evaluated
+    ]
+    report["adopted"] = {
+        "horizontal_px": adopted["horizontal_px"], "candidate_policy": preference,
+        "paired_pixels": adopted["paired_pixels"], "conflicting_pixels": adopted["conflicting_pixels"],
+        "conflict_share": rounded(adopted["conflict_share"], 5),
+        "minimum_paired_pixels": paired_limit, "maximum_conflict_share": share_limit,
+    }
+    report["legend"] = (
+        "The adopted second-fragment horizontal position is recorded with the saved finding. "
+        "Paired pixels are original measurements present in both fragments; the conflict share is their "
+        "fraction whose luminance disagreement exceeds the conflict threshold."
+    )
+    return report, arrays
+
+
+def assemble_survey(frames, params):
+    if "candidates" in params:
+        return _candidate_survey(frames, params)
+    if params.get("tiles") is None:
+        raise InputError("Enter the second fragment's two measured horizontal positions as {\"candidates\": [x1, x2]}.")
+    report, arrays, _ = _assembly(frames, params)
     return report, arrays

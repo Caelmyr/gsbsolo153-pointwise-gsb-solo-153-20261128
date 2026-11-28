@@ -6,7 +6,7 @@ from itertools import combinations
 import numpy as np
 
 from .colour import robust_location, luminance_from_frame
-from .spatial import apply_transform, image_points, polygon_area, read_polygon, warp
+from .spatial import apply_transform, image_points, polygon_area, read_polygon, rectangle, warp
 from .values import InputError, mapping, rounded, sequence, value_range
 
 
@@ -118,11 +118,14 @@ def fit_registration(ref_frame, moving_frame, params):
     tolerance = value_range(params.get("marker_tolerance_px", 2.0), "Marker tolerance (px)", 0.1, 30)
     request = params.get("markers")
     if request is None and method == "translation":
-        shift_x = value_range(params.get("shift_x", 0), "Horizontal translation", -1000, 1000)
+        adopted = _adopted_offset(params)
+        shift_x = value_range(adopted if adopted is not None else params.get("shift_x", 0), "Horizontal translation", -1000, 1000)
         shift_y = value_range(params.get("shift_y", 0), "Vertical translation", -1000, 1000)
         matrix = np.eye(3)
         matrix[:2, 2] = shift_x, shift_y
         info = {"markers": [], "model": method, "rms_px": None, "inliers": 0, "design_condition": 1.0}
+        if adopted is not None:
+            info["adopted_overlap_px"] = rounded(adopted, 3)
         return matrix, info
     reference, secondary = markers(request, ref_frame.shape, moving_frame.shape, minimum)
     registration = fit_robust(reference, secondary, method, tolerance)
@@ -180,9 +183,89 @@ def registration_report(reference, moving, params):
     }, {"main": reprojected, "support": valid_overlay, "reference": temp0, "weights": weight}
 
 
+def _adopted_offset(params):
+    saved = params.get("adopted_overlap")
+    if saved is None:
+        return None
+    record = mapping(saved, "Saved overlap finding")
+    position = value_range(record.get("horizontal_px"), "Adopted second-fragment horizontal position (px)", -100000, 100000)
+    if float(position) != float(np.floor(position)):
+        raise InputError("The adopted second-fragment position must be a whole pixel column for a slit check.")
+    return position
+
+
+def _slit_region(payload, shape):
+    if payload is None:
+        raise InputError("Draw the rectangle around the narrow slit to check.")
+    corners = sequence(payload, "Slit rectangle", 2, 4)
+    if len(corners) == 2:
+        rows, columns = rectangle(corners, shape)
+    else:
+        points = image_points(corners, shape, "Slit rectangle", 4, 4)
+        left, top = (int(value) for value in np.ceil(points.min(axis=0)))
+        right, bottom = (int(value) + 1 for value in np.floor(points.max(axis=0)))
+        if left >= right or top >= bottom:
+            raise InputError("The rectangle does not cover a pixel centre.")
+        rows, columns = slice(top, bottom), slice(left, right)
+    count = columns.stop - columns.start
+    if count % 2 == 0:
+        raise InputError("The rectangle must have an odd number of columns so the slit has one central original column.")
+    return rows, columns, (columns.start + columns.stop - 1) // 2, count // 2
+
+
+def _slit_record(reference, moving, matrix, rows, columns, centre, half, saved_offset):
+    sample0, valid0 = luminance_from_frame(reference)
+    sample1, valid1 = luminance_from_frame(moving)
+    reprojected, _ = warp(sample1, valid1, matrix, reference.shape)
+    paired = valid0 & np.isfinite(reprojected)
+    centre_paired = paired[rows, centre]
+    required_rows = rows.stop - rows.start
+    covered = int(centre_paired.sum())
+    side_columns = [column for column in range(columns.start, columns.stop) if column != centre]
+    side_pairs = int(paired[rows, side_columns].sum()) if side_columns else 0
+    rows_table = [
+        {
+            "row": int(row), "centre_column": int(centre),
+            "original_measured": bool(valid0[row, centre]),
+            "second_measured": bool(paired[row, centre]),
+            "centre_difference": rounded(reprojected[row, centre] - sample0[row, centre]) if paired[row, centre] else None,
+            "side_paired_pixels": int(paired[row, side_columns].sum()) if side_columns else 0,
+        }
+        for row in range(rows.start, rows.stop)
+    ]
+    missing = int(required_rows - covered)
+    blocked = [row["row"] for row in rows_table if not row["second_measured"]]
+    return {
+        "second_offset_px": rounded(saved_offset, 3) if saved_offset is not None else None,
+        "rectangle": [int(columns.start), int(rows.start), int(columns.stop), int(rows.stop)],
+        "centre_column": int(centre),
+        "column_count": int(columns.stop - columns.start),
+        "half_width_columns": int(half),
+        "covered_rows": covered,
+        "required_rows": int(required_rows),
+        "missing_paired_rows": missing,
+        "confirmed": bool(required_rows > 0 and missing == 0),
+        "missing_row_positions": blocked,
+        "side_paired_pixels_not_used": side_pairs,
+        "rows": rows_table,
+    }, {"slit": paired}
+
+
 def paired_light(reference, moving, params):
     matrix, registration = fit_registration(reference, moving, params)
-    bounds, selected = read_polygon(params.get("points"), reference.shape)
+    slit_region = None
+    if params.get("slit") is not None:
+        slit_region = _slit_region(params.get("slit"), reference.shape)
+    if params.get("points") is None and slit_region is not None:
+        rows, columns, _, _ = slit_region
+        selected = np.zeros(reference.shape, dtype=bool)
+        selected[rows, columns] = True
+        bounds = np.array(
+            [[columns.start, rows.start], [columns.stop - 1, rows.start],
+             [columns.stop - 1, rows.stop - 1], [columns.start, rows.stop - 1]], dtype=float
+        )
+    else:
+        bounds, selected = read_polygon(params.get("points"), reference.shape)
     sample0, valid0 = luminance_from_frame(reference)
     sample1, valid1 = luminance_from_frame(moving)
     reprojected, actual_support = warp(sample1, valid1, matrix, reference.shape)
@@ -200,7 +283,7 @@ def paired_light(reference, moving, params):
     median, spread = robust_location(delta[present]) if tested else (np.nan, np.nan)
     suitable = coverage >= required and tested >= 4
     message = "The compared samples meet the coverage threshold." if suitable else "Too few matching measured samples in the drawn area."
-    return {
+    report = {
         "title": "Paired image luminance",
         "statistics": {
             "median_difference": rounded(median),
@@ -218,10 +301,31 @@ def paired_light(reference, moving, params):
         "annotation": bounds.tolist(),
         "decision": {"usable": bool(suitable), "reason": message},
         "legend": "Positive difference means the registered second capture is brighter.",
-    }, {
+    }
+    arrays = {
         "main": delta, "support": present, "reference": sample0, "moving": reprojected,
         "selection": selected, "warm": warm, "cold": cold, "warp_support": actual_support,
     }
+    saved_offset = _adopted_offset(params)
+    if saved_offset is not None:
+        report["adopted_overlap"] = {"second_fragment_horizontal_px": rounded(saved_offset, 3)}
+    if slit_region is not None:
+        rows, columns, centre, half = slit_region
+        slit, slit_arrays = _slit_record(reference, moving, matrix, rows, columns, centre, half, saved_offset)
+        report["slit_check"] = slit
+        report["statistics"].update(
+            {
+                "slit_centre_column": int(centre), "slit_covered_rows": slit["covered_rows"],
+                "slit_required_rows": slit["required_rows"], "slit_confirmed": slit["confirmed"],
+            }
+        )
+        if not slit["confirmed"]:
+            report["decision"] = {
+                "usable": False,
+                "reason": "The slit's central original column lacks paired measurements on one or more covered rows; side columns cannot substitute.",
+            }
+        arrays.update(slit_arrays)
+    return report, arrays
 
 
 def overlay_payload(reference, moving, params):

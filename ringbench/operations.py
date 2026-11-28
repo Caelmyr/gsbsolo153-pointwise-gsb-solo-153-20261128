@@ -88,7 +88,8 @@ TOOLS = OrderedDict([
     ("lab-pair", Operation("Matched photo colour change", "Repeat examination", 2, 2, "polygon", colour_change.matched_lab,
                           {"model":"translation","shift_x":0,"shift_y":0,"minimum_delta":8}, "unusual", "ΔE Lab")),
     ("overlap", Operation("Adjacent fragment overlap", "Repeat examination", 2, 9, "none", mosaic.assemble_survey,
-                         {"max_conflict":.12,"feather_px":10}, "uncertain", "linear luma")),
+                         {"max_conflict":.12,"feather_px":10,"minimum_paired_pixels":4,
+                          "maximum_conflict_share":.25,"candidate_policy":"paired"}, "uncertain", "linear luma")),
     ("texture", Operation("Surface microtexture", "Surface detail", 1, 1, "polygon", texture.surface_roughness,
                          {"radius":2.4,"rough_limit":.04}, "ripple", "local luma departure")),
     ("direction", Operation("Wood surface texture direction", "Surface detail", 1, 1, "polygon", texture.surface_direction,
@@ -142,6 +143,27 @@ def known_operation(name):
     return TOOLS[name]
 
 
+def _resolve_overlap(store, workspace_id, operation, handles, options):
+    reference = options.get("overlap_result")
+    if operation != "light-compare" or reference is None:
+        return options
+    result = store.find_result(record_id(reference, "result"))
+    if result.workspace_id != workspace_id or result.operation != "overlap":
+        raise InputError("Choose a saved Adjacent fragment overlap finding from this survey.")
+    store.verify_result_sources(result)
+    adopted = result.report.get("adopted")
+    if not isinstance(adopted, dict) or adopted.get("horizontal_px") is None:
+        raise InputError("The saved overlap finding has no adopted horizontal position.")
+    if result.captures != [handle.id for handle in handles]:
+        raise InputError("Choose the saved overlap finding's own two captures, in the same order, for this comparison.")
+    options = dict(options)
+    options["adopted_overlap"] = {
+        key: adopted[key] for key in ("horizontal_px", "paired_pixels", "conflicting_pixels", "conflict_share")
+        if key in adopted
+    }
+    return options
+
+
 def compute(store, workspace_id, operation, capture_ids, parameters):
     tool = known_operation(operation)
     frame_ids = [
@@ -154,6 +176,7 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
     frames = [store.load_frame(handle) for handle in handles]
     options = dict(tool.defaults)
     options.update(mapping(parameters, "Measurement parameters"))
+    options = _resolve_overlap(store, workspace_id, operation, handles, options)
     if tool.maximum > 2:
         report, arrays = tool.handler(frames, options)
     else:
