@@ -7,7 +7,7 @@ from .colour import local_average, luminance_from_frame
 from .cover import share, summaries
 from .rings import radial_read
 from .spatial import read_polygon
-from .values import InputError, integer, rounded, value_range
+from .values import InputError, integer, member, rounded, value_range
 
 
 def bark_margin(frame, params):
@@ -71,18 +71,67 @@ def sanding_repeat(first, second, params):
     b, b_mask = luminance_from_frame(second)
     radius = value_range(params.get("neighborhood_px", 4), "Local brightness neighbourhood (px)", 1, 30)
     departure = value_range(params.get("minimum_contrast_change", .12), "Minimum local contrast change", .005, .8)
+    softer_cap = value_range(params.get("maximum_softer_share", .35), "Maximum weaker-change share per candidate box", 0, 1)
+    preference = member(params.get("candidate_preference", "fewer_soft"), ("clearer", "fewer_soft"), "Candidate preference")
     ma, seen_a = local_average(a,a_mask,radius,.87)
     mb, seen_b = local_average(b,b_mask,radius,.87)
     common = region & a_mask & b_mask & seen_a & seen_b
     delta = np.abs(b-mb)-np.abs(a-ma)
     stronger = common & (delta>=departure)
     softer = common & (delta<=-departure)
-    groups, count = label(stronger|softer)
+    reached = stronger | softer
+    groups, count = label(reached)
+    rows = summaries(groups, delta, first.metadata.mm_per_pixel, 3, 70)
+    candidates = []
+    for row in rows:
+        x0, y0, x1, y1 = row["bounds"]
+        window = slice(y0, y1 + 1), slice(x0, x1 + 1)
+        clear = int(stronger[window].sum())
+        weak = int(softer[window].sum())
+        changed_here = clear + weak
+        softer_share = share(weak, changed_here)
+        eligible = bool(changed_here > 0 and softer_share is not None and softer_share <= softer_cap)
+        candidates.append(row | {
+            "stronger_px": clear, "softer_px": weak,
+            "softer_share": softer_share, "eligible": eligible,
+        })
+    qualified = [item for item in candidates if item["eligible"]]
+    ordered = sorted(qualified, key=lambda item: (
+        (-item["stronger_px"], item["softer_share"], -item["samples"], item["patch"])
+        if preference == "clearer"
+        else (item["softer_share"], -item["stronger_px"], -item["samples"], item["patch"])
+    ))
+    requested = params.get("selected_patch")
+    chosen = None
+    if requested is not None:
+        wanted = integer(requested, "Selected candidate patch", 1, 10**9)
+        chosen = next((item for item in candidates if item["patch"] == wanted), None)
+        if chosen is None:
+            raise InputError("The selected candidate patch is not among the reported change regions.")
+        if not chosen["eligible"]:
+            raise InputError("The selected candidate exceeds the allowed weaker-change share; choose a qualified candidate.")
+    elif ordered:
+        chosen = ordered[0]
+    patch_mask = np.zeros(first.shape, dtype=bool)
+    choice = None
+    if chosen is not None:
+        x0, y0, x1, y1 = chosen["bounds"]
+        patch_mask[y0:y1 + 1, x0:x1 + 1] = True
+        choice = {
+            "patch": chosen["patch"], "bounds": chosen["bounds"],
+            "softer_share": chosen["softer_share"],
+            "stronger_px": chosen["stronger_px"], "softer_px": chosen["softer_px"],
+            "preference": preference, "maximum_softer_share": rounded(softer_cap, 5),
+            "grid": [first.shape[0], first.shape[1]],
+        }
     return {
         "title": "Sanding repeat detail", "annotation": outline.tolist(),
         "statistics": {"paired_original_px": int(common.sum()), "stronger_px": int(stronger.sum()),
-                       "softer_px": int(softer.sum()), "changed_fraction": share((stronger|softer).sum(),common.sum()),
-                       "changed_regions": int(count)},
-        "changes": summaries(groups, delta, first.metadata.mm_per_pixel, 3, 70),
-        "legend": "Compares absolute original local contrast around each measured position after removing broad lighting.",
-    }, {"main": np.where(common, delta, np.nan), "support": common, "selection": stronger|softer, "uncertain": region&~common}
+                       "softer_px": int(softer.sum()), "changed_fraction": share(reached.sum(),common.sum()),
+                       "changed_regions": int(count), "qualified_candidates": len(qualified)},
+        "changes": candidates, "candidate_order": [item["patch"] for item in ordered],
+        "candidate_choice": choice,
+        "legend": "Compares absolute original local contrast around each measured position after removing broad lighting. "
+                  "A candidate qualifies only when its box keeps the weaker-change share at or under the chosen limit.",
+    }, {"main": np.where(common, delta, np.nan), "support": common, "selection": reached,
+        "uncertain": region&~common, "patch": patch_mask}

@@ -124,3 +124,10 @@ dialog label{display:block;margin:9px 0}
 #control-patches{margin:9px 0;display:grid;gap:7px}
 .control-patch-fields{display:grid;gap:5px;grid-template-columns:1fr;min-width:0}
 .control-patch-fields > :is(button,select,input){width:100%}
+
+.sanding-panel{margin:10px 0;padding:10px;background:#f1ede2;border:1px solid var(--line);border-radius:5px}
+.sanding-panel h4{font-size:12px;margin-bottom:7px;color:var(--accent)}
+.sanding-panel label{font-size:12px}
+.sanding-panel select{width:100%;margin-top:5px}
+.sanding-panel p{font-size:11px;color:var(--soft);margin-top:7px}
+.sanding-panel .sanding-warning{color:#a74432}

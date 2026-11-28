@@ -1,7 +1,7 @@
 "use strict";
 
 const element = id => document.getElementById(id);
-const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null };
+const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null, sandingManual: null, previewReport: null };
 const labels = {
   minimum_cover:"Required coverage", min_coverage:"Required scale support",
   minimum_support:"Required image support", latewood_threshold:"Dark latewood-cue threshold",
@@ -15,6 +15,9 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Warm earlywood colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_latewood_cue:"Maximum dark latewood cue",
+  maximum_softer_share:"Maximum weaker-change share per candidate box",
+  minimum_collectable_share:"Minimum collectable change share",
+  candidate_preference:"Candidate preference",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#162f35,#205563,#469183,#b4be92,#f7d9a9)",
@@ -254,9 +257,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes),
+    candidate_preference:[["fewer_soft","Favour fewer weaker-change pixels"],["clearer","Favour more clearer pixels"]]};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(Array.isArray(value) ? value[0] : value, Array.isArray(value) ? value[1] : value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -292,6 +296,10 @@ function updateFields() {
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
   configureControlPatches(state.current?.measurement.synthetic && examples[operation()]);
+  updateSavedPatchField();
+  state.sandingManual = null;
+  state.previewReport = null;
+  element("sanding-candidates").replaceChildren();
   const others = state.captures.filter(item => item.id !== state.current?.id);
   const extra = element("other-captures");
   if (tool.maximum === 2) {
@@ -366,6 +374,45 @@ function useSavedBand(params) {
   params.after_column = candidate.after_column;
 }
 
+function updateSavedPatchField() {
+  const active = operation() === "lab-pair";
+  const field = element("saved-patch-field");
+  field.hidden = !active;
+  if (!active) return;
+  const select = element("saved-patch");
+  const previous = select.value;
+  const available = state.results.filter(item => item.operation === "sanding-repeat" && item.report.candidate_choice);
+  select.replaceChildren(option("", "Use the drawn area"), ...available.map(item => {
+    const choice = item.report.candidate_choice;
+    return option(item.id, item.report.captures.map(cap => cap.name).join(" / ") + " · box " + choice.bounds.join(","));
+  }));
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedPatch(params) {
+  const id = element("saved-patch").value;
+  if (!id) return;
+  const item = state.results.find(result => result.id === id);
+  const choice = item?.report.candidate_choice;
+  const current = state.current;
+  const secondaryId = element("secondary")?.value;
+  if (!item || !choice || !current || !secondaryId) {
+    throw new Error("Choose both original photos and a saved sanding candidate first.");
+  }
+  if (item.captures.length !== 2 || !item.captures.includes(current.id) || !item.captures.includes(secondaryId)) {
+    throw new Error("The saved candidate comes from a different pair of original photos.");
+  }
+  if (choice.grid[0] !== current.height || choice.grid[1] !== current.width) {
+    throw new Error("The saved candidate was measured on a different original pixel grid.");
+  }
+  const source = state.captures.find(capture => capture.id === item.captures[0]);
+  if (source && Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005) {
+    throw new Error("The saved candidate was measured at a different scale.");
+  }
+  const [x0, y0, x1, y1] = choice.bounds;
+  params.points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+}
+
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
@@ -394,6 +441,8 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "ring-boundary") useSavedBand(params);
+  if (operation() === "lab-pair") useSavedPatch(params);
+  if (operation() === "sanding-repeat" && state.sandingManual !== null) params.selected_patch = state.sandingManual;
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
@@ -459,25 +508,66 @@ function reportData(target, report) {
   }
   target.replaceChildren(...result);
 }
+function paintSandingCandidates(report) {
+  const host = element("sanding-candidates");
+  host.replaceChildren();
+  if (operation() !== "sanding-repeat" || !Array.isArray(report.changes)) return;
+  const qualified = report.changes.filter(row => row.eligible);
+  const block = make("div", undefined, "sanding-panel");
+  const cap = report.candidate_choice?.maximum_softer_share;
+  block.append(make("h4", "Candidate boxes · weaker-share limit " + (cap === undefined ? "—" : cap)));
+  if (!qualified.length) {
+    block.append(make("p", "No candidate box stays within the weaker-change share limit. Lower the limit or adjust the change threshold; saving is unavailable.", "sanding-warning"));
+    host.append(block);
+    return;
+  }
+  const byPatch = new Map(qualified.map(row => [row.patch, row]));
+  const order = (report.candidate_order || qualified.map(row => row.patch)).map(patch => byPatch.get(patch)).filter(Boolean);
+  const current = state.sandingManual ?? report.candidate_choice?.patch;
+  const select = make("select");
+  select.setAttribute("aria-label", "Qualified candidate box");
+  select.append(...order.map(row => option(row.patch,
+    "Box " + row.patch + " · clearer " + row.stronger_px + " · weaker " + row.softer_px + " · weaker share " + valueLabel(row.softer_share))));
+  if (order.some(row => row.patch === current)) select.value = current;
+  select.addEventListener("change", () => {
+    state.sandingManual = Number(select.value);
+    measure(false).catch(err);
+  });
+  const label = make("label", "Selected candidate box ");
+  label.append(select);
+  block.append(label);
+  const chosen = report.changes.find(row => row.patch === (state.sandingManual ?? report.candidate_choice?.patch));
+  if (chosen) block.append(make("p", "Original box bounds [" + chosen.bounds.join(", ") + "] are saved with this finding."));
+  host.append(block);
+}
 async function measure(save) {
   const body = inputForMeasurement(save);
   notice(save ? "Saving finding…" : "Measuring…");
   element("save").disabled = element("preview").disabled = true;
+  state.previewReport = null;
   try {
     const response = await fetchJSON(surveyURL("measure"), json(body));
     const report = response.report;
+    state.previewReport = report;
     element("analysis-result").hidden = false;
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
+    paintSandingCandidates(report);
     reportData(element("analysis-details"), report);
-    notice(save ? "Finding saved." : "Measurement complete.");
+    const sandingBlocked = operation() === "sanding-repeat"
+      && (!report.candidate_choice || !(report.changes || []).some(row => row.eligible));
+    notice(save ? "Finding saved." : sandingBlocked ? "Measurement complete. No qualified candidate is available to save." : "Measurement complete.");
     if (save) {
       await listFindings();
       await showFinding(response.id);
       showTab("results");
     }
   } finally {
-    element("save").disabled = element("preview").disabled = !state.current;
+    element("preview").disabled = !state.current;
+    const report = state.previewReport;
+    const blocked = operation() === "sanding-repeat"
+      && (!report || !report.candidate_choice || !(report.changes || []).some(row => row.eligible));
+    element("save").disabled = !state.current || blocked;
   }
 }
 function showTab(key) {
@@ -495,6 +585,7 @@ async function listFindings() {
   element("result-count").textContent = data.results.length || "";
   paintFindings();
   updateSavedBandField();
+  updateSavedPatchField();
 }
 function paintFindings() {
   const choices = state.results.map(item => {
@@ -583,6 +674,14 @@ on("operation","change",() => {resetMarks(); updateFields();});
 on("survey-select","change",ev => {if (ev.target.value) loadSurvey(ev.target.value).catch(err);});
 on("view-style","change",() => paintView().catch(err));
 on("palette","change",() => paintView().catch(err));
+document.addEventListener("change", ev => {
+  if (ev.target.id === "secondary") updateSavedPatchField();
+  if (ev.target.id === "saved-patch") resetMarks();
+  if (ev.target.dataset?.parameter === "candidate_preference" && state.previewReport) {
+    state.sandingManual = null;
+    measure(false).catch(err);
+  }
+});
 on("result-layer","change",updateEvidenceLinks);
 on("table-choice","change",updateEvidenceLinks);
 click("clear-marks",resetMarks);
