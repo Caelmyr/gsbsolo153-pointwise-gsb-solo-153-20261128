@@ -1,0 +1,15 @@
+name: ringbench-156
+services:
+  workbench:
+    build: .
+    image: ringbench-wood:156
+    init: true
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${RINGBENCH_PORT:-8201}:8080"
+    environment:
+      RINGBENCH_DATA: /data
+    volumes:
+      - survey-evidence:/data
+volumes:
+  survey-evidence:
