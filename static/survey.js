@@ -15,6 +15,14 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Warm earlywood colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_latewood_cue:"Maximum dark latewood cue",
+  edge_basis:"Wood edge to keep", body_connected_pixels:"Body-connected wood pixels",
+  edge_linked_splits:"Splits open at the saved edge", edge_linked_rows:"Edge rows with the split",
+  opens_at_edge:"Open at saved edge", edge_rows:"Split rows at the edge",
+};
+const choices = {
+  descriptor:[["latewood","Latewood"],["earlywood","Earlywood"],["shade","Shade"]],
+  model:[["translation","Translation"],["rigid","Rigid"],["affine","Affine"]],
+  edge_basis:[["outermost-visible","Keep the outermost visible wood edge"],["body-connected","Follow the wood edge joined to the sample body"]],
 };
 const palettes = {
   relief:"linear-gradient(90deg,#162f35,#205563,#469183,#b4be92,#f7d9a9)",
@@ -254,9 +262,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
-  const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  const options = {palette:Object.keys(palettes).map(value => [value,value])};
+  const listed = choices[key] || options[key];
+  const entry = listed ? make("select") : make("input");
+  if (listed) entry.append(...listed.map(([value,title]) => option(value,title)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -339,6 +348,7 @@ function updateSavedBandField() {
   const active = operation() === "ring-boundary";
   const field = element("saved-band-field");
   field.hidden = !active;
+  updateSavedMarginField();
   if (!active) return;
   const select = element("saved-band");
   const previous = select.value;
@@ -348,6 +358,29 @@ function updateSavedBandField() {
     return option(item.id, item.report.captures[0].name + " · (" + x + ", " + y + ")");
   }));
   if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function updateSavedMarginField() {
+  const active = operation() === "wood-splits";
+  const field = element("saved-margin-field");
+  field.hidden = !active;
+  if (!active) return;
+  const select = element("saved-margin");
+  const previous = select.value;
+  const available = state.results.filter(item => item.operation === "bark-margin" && item.report.edges?.length);
+  select.replaceChildren(option("", "No saved bark margin"), ...available.map(item => {
+    const basis = item.report.edge_basis === "body-connected" ? "body-connected edge" : "outermost visible edge";
+    return option(item.id, item.report.captures[0].name + " · " + basis + " · " + item.report.edges.length + " rows");
+  }));
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedMargin(params) {
+  const id = element("saved-margin").value;
+  if (!id) return;
+  const item = state.results.find(result => result.id === id);
+  if (!item) throw new Error("Choose the saved Measured bark margin finding to read.");
+  params.bark_margin_result = id;
 }
 
 function useSavedBand(params) {
@@ -394,6 +427,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "ring-boundary") useSavedBand(params);
+  if (operation() === "wood-splits") useSavedMargin(params);
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {

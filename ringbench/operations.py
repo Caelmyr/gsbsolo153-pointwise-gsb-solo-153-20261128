@@ -44,7 +44,8 @@ TOOLS = OrderedDict([
     ("wood-splits", Operation("Dark split candidates", "Wood texture", 1, 1, "polygon", woodfeatures.split_candidates,
                               {"maximum_split_luminance": .095,"minimum_pixels": 5, "minimum_elongation": 2}, "selection", "linear luma")),
     ("bark-margin", Operation("Measured bark margin", "Growth rings", 1, 1, "polygon", repeatwood.bark_margin,
-                              {"minimum_wood_luminance": .19, "minimum_inward_pixels": 4}, "edge", "px")),
+                              {"minimum_wood_luminance": .19, "minimum_inward_pixels": 4,
+                               "edge_basis": "outermost-visible"}, "edge", "px")),
     ("growth-radius", Operation("Growth-arc radius check", "Growth rings", 1, 1, "line", repeatwood.marked_radius,
                                 {"spacing_mm": .02,"pith_x": -37,"pith_y": 145}, "path", "mm")),
     ("sanding-repeat", Operation("Sanding repeat detail", "Repeat examination", 2, 2, "polygon", repeatwood.sanding_repeat,
@@ -154,6 +155,8 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
     frames = [store.load_frame(handle) for handle in handles]
     options = dict(tool.defaults)
     options.update(mapping(parameters, "Measurement parameters"))
+    if operation == "wood-splits":
+        options = woodfeatures.resolve_bark_edges(store, workspace_id, options, frames[0])
     if tool.maximum > 2:
         report, arrays = tool.handler(frames, options)
     else:

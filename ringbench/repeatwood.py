@@ -10,30 +10,68 @@ from .spatial import read_polygon
 from .values import InputError, integer, rounded, value_range
 
 
+EDGE_BASES = ("outermost-visible", "body-connected")
+
+
+def edge_basis(value):
+    if value is None:
+        return "outermost-visible"
+    if not isinstance(value, str) or value not in EDGE_BASES:
+        raise InputError("Keep the outermost visible wood edge or follow the body-connected wood edge.")
+    return value
+
+
+def connected_wood(visible, region):
+    """Measured bright wood inside the box, 4-connected back to its left measured-wood column."""
+    joint = visible & region
+    columns = np.flatnonzero(joint.any(axis=0))
+    if not len(columns):
+        return np.zeros_like(visible)
+    # The drawn box carries the sample body along its left side; anything that cannot be
+    # walked back to that column within the box is separate measured wood, not the body.
+    seeds = np.zeros_like(visible)
+    seeds[:, int(columns[0])] = joint[:, int(columns[0])]
+    components, count = label(joint)
+    joined = np.unique(components[seeds])
+    joined = joined[joined > 0]
+    return np.isin(components, joined) if count else seeds
+
+
 def bark_margin(frame, params):
     outline, region = read_polygon(params.get("points"), frame.shape)
     light, native = luminance_from_frame(frame)
     cutoff = value_range(params.get("minimum_wood_luminance", .19), "Minimum visible wood tone", .01, .85)
     minimum = integer(params.get("minimum_inward_pixels", 4), "Minimum material pixels inward of the edge", 2, 25)
+    basis = edge_basis(params.get("edge_basis"))
     qualified = np.zeros(frame.shape, dtype=bool)
     scanned = native & region
+    visible = native & (light >= cutoff)
+    body = connected_wood(visible, region) if basis == "body-connected" else None
     rows = []
     for y in np.where(region.any(axis=1))[0]:
-        columns = np.flatnonzero(scanned[y] & (light[y] >= cutoff))
+        if body is not None:
+            columns = np.flatnonzero(body[y] & region[y])
+        else:
+            columns = np.flatnonzero(scanned[y] & (light[y] >= cutoff))
         if not len(columns):
             continue
         end = int(columns[-1])
         start = end-minimum+1
         if start<0 or end+1>=frame.shape[1] or not scanned[y,start:end+2].all():
             continue
+        if body is not None and not body[y,start:end+1].all():
+            continue
         if (light[y,start:end+1] < cutoff).any() or light[y,end+1] >= cutoff:
             continue
         qualified[y,end] = True
         rows.append({"original_row": int(y), "outer_wood_column": end, "next_original_luminance": rounded(light[y,end+1], 6)})
+    statistics = {"requested_rows": int(region.any(axis=1).sum()), "qualified_edges": len(rows),
+                  "median_margin_column": rounded(np.median([row["outer_wood_column"] for row in rows]), 4) if rows else None}
+    if body is not None:
+        statistics["body_connected_pixels"] = int(body.sum())
     return {
-        "title": "Measured bark margin", "annotation": outline.tolist(),
-        "statistics": {"requested_rows": int(region.any(axis=1).sum()), "qualified_edges": len(rows),
-                       "median_margin_column": rounded(np.median([row["outer_wood_column"] for row in rows]), 4) if rows else None},
+        "title": "Measured bark margin", "annotation": outline.tolist(), "edge_basis": basis,
+        "statistics": statistics,
         "edges": rows, "legend": "Marks the last contiguous bright wood pixel with original darker evidence just outside.",
     }, {"main": np.where(scanned, light, np.nan), "support": scanned, "edge": qualified, "uncertain": region&~native}
 
