@@ -97,6 +97,24 @@ def _transfer(values, sample_distance):
     return freq[valid], modulation, half
 
 
+def _profile_overshoot(series, reference_a, reference_b, limit):
+    dark_level = min(reference_a, reference_b)
+    bright_level = max(reference_a, reference_b)
+    bright_excursion = max(0.0, float(np.max(series) - bright_level))
+    dark_excursion = max(0.0, float(dark_level - np.min(series)))
+    overshoot = bright_excursion > limit or dark_excursion > limit
+    return {
+        "photometric_limit": rounded(limit), "overshoot": overshoot,
+        "bright_plateau": rounded(bright_level), "dark_plateau": rounded(dark_level),
+        "bright_excursion": rounded(bright_excursion), "dark_excursion": rounded(dark_excursion),
+        "reason": (
+            "The edge profile stays within the two reference plateaux."
+            if not overshoot
+            else "The edge profile crosses a reference plateau by more than the photometric limit."
+        ),
+    }
+
+
 def inspect_edge(frame, params):
     vertices, selected = read_polygon(params.get("points"), frame.shape)
     markers = image_points(params.get("markers"), frame.shape, "Optical calibration edge", 2, 2)
@@ -104,6 +122,7 @@ def inspect_edge(frame, params):
     width = value_range(params.get("half_width_px", 6.5), "Edge sampling half-width", 3, 26)
     density = integer(params.get("subsamples", 3), "Subpixel sampling", 2, 8)
     min_contrast = value_range(params.get("minimum_contrast", .10), "Minimum target contrast", .001, 1)
+    overshoot_limit = value_range(params.get("overshoot_limit", .02), "Photometric overshoot limit", .0005, 1)
     field, supported = luminance_from_frame(frame)
     tangent = np.abs(edge.along) < edge.width / 2
     band = np.abs(edge.signed_distance) <= width
@@ -124,18 +143,22 @@ def inspect_edge(frame, params):
     positions, series, counts = _smooth_spread(data, temp, populations, (noise_a + noise_b) / 2)
     crossing = _monotonic_cross(positions, series, lower, upper)
     freq, modulation, half = _transfer(series, positions[1] - positions[0])
+    overshoot = _profile_overshoot(series, lower, upper, overshoot_limit)
     rise = None if crossing is None else crossing[-1] - crossing[0]
     stats = {
         "reference_a": rounded(lower), "reference_b": rounded(upper), "edge_span_px": rounded(edge.width),
         "samples": int(chosen.sum()), "edge_width_px": rounded(rise) if rise is not None else None,
         "edge_width_mm": rounded(rise * frame.metadata.mm_per_pixel) if rise is not None else None,
         "mtf50_cycles_per_px": rounded(half, 5) if half is not None else None,
+        "overshoot": overshoot["overshoot"], "bright_excursion": overshoot["bright_excursion"],
+        "dark_excursion": overshoot["dark_excursion"], "photometric_limit": overshoot["photometric_limit"],
     }
     return {
         "title": "Optical edge resolution",
         "annotation": vertices.tolist(),
         "markers": markers.tolist(),
         "statistics": stats,
+        "overshoot": overshoot,
         "profile": {
             "distance_px": finite_list(positions), "luminance": finite_list(series),
             "samples": counts.astype(int).tolist(),
@@ -144,5 +167,6 @@ def inspect_edge(frame, params):
             {"cycles_per_px": rounded(f, 5), "response": rounded(m, 5)}
             for f, m in zip(freq, modulation, strict=True)
         ],
-        "legend": "Measured edge-spread and modulation estimates from a straight, high-contrast target.",
+        "legend": "Measured edge-spread and modulation estimates from a straight, high-contrast target. "
+                  "An edge profile that runs beyond either reference plateau by more than the photometric limit is flagged as overshoot, regardless of MTF.",
     }, {"main": field, "support": supported, "selection": chosen, "cold": near_side, "warm": far_side}

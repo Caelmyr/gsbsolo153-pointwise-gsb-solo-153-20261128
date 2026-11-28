@@ -15,6 +15,14 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Warm earlywood colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_latewood_cue:"Maximum dark latewood cue",
+  focus_priority:"Bracket preference", minimum_ratio:"Minimum relative sharpness",
+  minimum_structure:"Minimum detail contrast", overshoot_limit:"Photometric overshoot limit",
+  overshoot:"Overshoot flagged", bright_excursion:"Bright overshoot", dark_excursion:"Dark undershoot",
+  photometric_limit:"Photometric limit",
+};
+const selectLabels = {
+  focus_priority: {coverage:"Keep as many measured original pixels as possible",
+                   weakest:"Make the weakest focus tile as clear as possible"},
 };
 const palettes = {
   relief:"linear-gradient(90deg,#162f35,#205563,#469183,#b4be92,#f7d9a9)",
@@ -254,9 +262,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["latewood","earlywood","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes),
+                   ...Object.fromEntries(Object.entries(selectLabels).map(([name, choices]) => [name, Object.keys(choices)]))};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(value, selectLabels[key]?.[value] || value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -430,9 +439,21 @@ function profileChart(item) {
   draw.stroke();
   return canvas;
 }
+function overshootBanner(report) {
+  const detail = report.overshoot;
+  if (!detail) return null;
+  const banner = make("p", undefined, detail.overshoot ? "overshoot-banner" : "overshoot-ok");
+  banner.append(make("strong", detail.overshoot ? "Overshoot flagged · " : "No plateau overshoot · "));
+  banner.append(document.createTextNode(
+    "bright +" + valueLabel(detail.bright_excursion) + " / dark −" + valueLabel(detail.dark_excursion)
+    + " against a photometric limit of " + valueLabel(detail.photometric_limit) + ". " + detail.reason));
+  return banner;
+}
 function reportData(target, report) {
   const result = [];
   if (report.legend) result.push(make("p",report.legend));
+  const banner = overshootBanner(report);
+  if (banner) result.push(banner);
   if (report.decision?.reason) result.push(make("p",report.decision.reason));
   if (report.profile) {
     const profile = profileChart(report.profile);
@@ -470,7 +491,11 @@ async function measure(save) {
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
     reportData(element("analysis-details"), report);
-    notice(save ? "Finding saved." : "Measurement complete.");
+    if (report.overshoot?.overshoot) {
+      notice(save ? "Finding saved with photometric overshoot flagged." : "Overshoot flagged: the edge profile crosses a plateau beyond the limit.");
+    } else {
+      notice(save ? "Finding saved." : "Measurement complete.");
+    }
     if (save) {
       await listFindings();
       await showFinding(response.id);
