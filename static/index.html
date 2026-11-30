@@ -87,6 +87,7 @@
           </section>
           <div class="downloads">
             <button id="reproduce-result">Reproduce from captures</button>
+            <button id="tray-verify" hidden>Verify installation</button>
             <a id="download-plate">Download plate</a>
             <a id="download-grid">Download grid</a>
             <label>Table<select id="table-choice"></select></label><a id="download-table">Download table</a>
@@ -151,6 +152,13 @@
     <label>Notes<input name="notes" maxlength="500"></label>
     <label>Radius (px)<input name="radius" type="number" min="0" max="30" value="0"></label>
     <div class="dialog-actions"><button type="button" data-close="spot-dialog">Cancel</button><button type="submit" class="primary">Save reading</button></div>
+  </form></dialog>
+  <dialog id="tray-dialog"><form id="tray-form">
+    <h2>Verify installed stop bars</h2>
+    <p id="tray-dialog-note"></p>
+    <label>Dark-start stations of the installed bars (comma separated)<input name="stations" placeholder="27, 49, 70" required></label>
+    <div id="tray-verification" aria-live="polite"></div>
+    <div class="dialog-actions"><button type="button" data-close="tray-dialog">Close</button><button type="submit" class="primary">Check installation</button></div>
   </form></dialog>
 </body>
 </html>

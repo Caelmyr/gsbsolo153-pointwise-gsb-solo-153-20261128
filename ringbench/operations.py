@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, rings, mosaic, patch_grid, native_check, objects, optical_quality, woodfeatures, quality, reflectance, registration, render, routes, scale, repeatwood, texture, transects
+from . import colour, colour_change, cover, contours, inlets, lineaments, rings, mosaic, patch_grid, native_check, objects, optical_quality, woodfeatures, quality, reflectance, registration, render, routes, scale, repeatwood, texture, transects, tray
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -37,6 +37,9 @@ TOOLS = OrderedDict([
                                {"spacing_mm": .02, "maximum_band_luminance": .25, "minimum_band_stations": 2}, "path", "mm")),
     ("ring-boundary", Operation("Ring boundary check", "Growth rings", 1, 1, "point", rings.boundary_check,
                                 {"following_width_px": 5, "maximum_band_luminance": .25, "minimum_earlywood_luminance": .46}, "selection", "linear luma")),
+    ("tray-layout", Operation("Wooden tray compartment sheet", "Growth rings", 1, 1, "line", tray.tray_compartments,
+                              {"spacing_mm": .02, "maximum_band_luminance": .25, "minimum_band_stations": 2,
+                               "first_net_length_mm": .5, "second_net_length_mm": .8}, "installed_bars", "mm")),
     ("wood-rays", Operation("Wood-ray orientation", "Wood texture", 1, 1, "polygon", woodfeatures.radial_rays,
                             {"pith_x": -37,"pith_y": 145,"angular_tolerance": 24, "radius": 4, "minimum_coherence": .60}, "ripple", "degrees")),
     ("resin", Operation("Resin-colour candidates", "Wood texture", 1, 1, "polygon", woodfeatures.resin_marks,

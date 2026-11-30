@@ -18,6 +18,7 @@ from .intake import commit_capture_batch, example_manifest, stage_capture_batch
 from .restore import create_restored_survey, receipt
 from .survey_index import GROUPS, REVIEW_OPTIONS, event_timeline, search_saved
 from .operations import TOOLS, compute, known_operation, reproduce
+from . import tray
 from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .reviews import change_status, review_directory
@@ -245,6 +246,19 @@ def create_app(data_root=None):
     @app.post("/api/results/<result_id>/reproduce")
     def evidence_reproduce(result_id):
         return jsonify(reproduce(store, store.find_result(result_id)))
+
+    @app.post("/api/results/<result_id>/tray-verify")
+    def tray_verify(result_id):
+        result = store.find_result(result_id)
+        if result.operation != "tray-layout":
+            raise InputError("Installation verification applies to a wooden tray compartment sheet.")
+        handles = store.verify_result_sources(result)
+        frame = store.load_frame(handles[0])
+        data = payload()
+        stations = sequence(data.get("installed_stations"), "Installed stop-bar stations", 2, 24)
+        adopted = result.report.get("statistics", {})
+        checked = tray.verify_installation(frame, result.params, stations, adopted)
+        return jsonify(checked)
 
     @app.post("/api/results/<result_id>/review")
     def evidence_review(result_id):

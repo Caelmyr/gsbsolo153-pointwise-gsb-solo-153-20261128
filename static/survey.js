@@ -15,6 +15,7 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Warm earlywood colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_latewood_cue:"Maximum dark latewood cue",
+  first_net_length_mm:"First sample net length (mm)", second_net_length_mm:"Second sample net length (mm)",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#162f35,#205563,#469183,#b4be92,#f7d9a9)",
@@ -287,6 +288,7 @@ function updateFields() {
     scale:{references:[{points:[[30,278],[62,278]],length_mm:.64}]},
     "latewood-candidates":{points:[[39,145],[398,145]]},
     "ring-cadence":{points:[[39,145],[398,145]]},
+    "tray-layout":{points:[[39,145],[398,145]]},
     "growth-radius":{points:[[288,116],[289,144],[288,172]]},
     "ring-boundary":{x:181,y:145,after_column:183},
   };
@@ -524,6 +526,8 @@ async function showFinding(id) {
   element("table-choice").replaceChildren(...data.tables.map(table => option(table,itemLabel(table))));
   element("eligible").textContent = data.review.eligibility.reason;
   element("verify-result").disabled = !data.review.eligibility.eligible;
+  element("tray-verify").hidden = data.operation !== "tray-layout";
+  element("tray-verification").replaceChildren();
   element("status-history").replaceChildren(...data.review.history.map(row => make("p",row.status + " · " + row.reviewer + " · " + longDate(row.recorded_at) + (row.note ? " · " + row.note : ""))));
   metrics(element("saved-stats"), data.report.statistics);
   reportData(element("saved-data"), data.report);
@@ -605,6 +609,35 @@ click("reproduce-result",async () => {
   if (!state.active) return;
   const data = await fetchJSON(resURL(state.active.id,"reproduce"),json({}));
   notice(data.match ? "The rerun matches the saved report and all measurement planes." : "One or more saved measurements differ from a rerun.", !data.match);
+});
+click("tray-verify",() => {
+  if (!state.active) return;
+  const saved = state.active.report.stop_bars || [];
+  element("tray-dialog-note").textContent = saved.length
+    ? "Adopted sheet uses pre-slot dark-start stations: " + saved.map(bar => bar.start_station).join(", ") + "."
+    : "This sheet has no adopted installation.";
+  element("tray-verification").replaceChildren();
+  element("tray-dialog").showModal();
+});
+submit("tray-form",async () => {
+  const form = element("tray-form");
+  const stations = form.elements.stations.value.split(",").map(value => Number(value.trim())).filter(value => value !== "");
+  if (stations.some(value => !Number.isInteger(value) || value < 0)) throw new Error("Enter whole dark-start stations separated by commas.");
+  const data = await fetchJSON(resURL(state.active.id,"tray-verify"),json({installed_stations:stations}));
+  const box = element("tray-verification");
+  const summary = make("p", (data.verified ? "Verified · " : "Not accepted · ") + data.reason);
+  summary.classList.toggle("verify-ok", !!data.verified);
+  summary.classList.toggle("verify-bad", !data.verified);
+  box.replaceChildren(summary);
+  if (Array.isArray(data.blocked_samples)) {
+    for (const sample of data.blocked_samples) {
+      box.append(make("p", "The " + sample.sample + " sample (" + sample.required_net_length_mm + " mm) cannot be placed: " + sample.reason));
+      for (const span of sample.undersized_spans || []) {
+        box.append(make("p", "Pre-slots " + span.left_bar_pre_slot + "–" + span.right_bar_pre_slot + " clear only " + span.clear_inner_length_mm + " mm, short by " + span.short_by_mm + " mm because a bar interrupts it."));
+      }
+    }
+  }
+  if (!data.verified) notice(data.reason, true);
 });
 click("export-exchange",saveBundle);
 click("export-field-sheet",async () => {

@@ -124,3 +124,8 @@ dialog label{display:block;margin:9px 0}
 #control-patches{margin:9px 0;display:grid;gap:7px}
 .control-patch-fields{display:grid;gap:5px;grid-template-columns:1fr;min-width:0}
 .control-patch-fields > :is(button,select,input){width:100%}
+#tray-verification{display:grid;gap:6px;margin-top:10px}
+#tray-verification p{margin:0;padding:8px;border-radius:4px;border:1px solid var(--line)}
+#tray-verification .verify-ok{background:#dcecd2;border-color:#8fb47a}
+#tray-verification .verify-bad{background:#f2d7cf;border-color:#c08469}
+#tray-dialog-note{font-size:.92em;color:#5a5147}
