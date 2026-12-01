@@ -15,6 +15,7 @@ from .export import capture_uploads, encoded_csv, fields_for, graphic, grid_csv
 from .frame import Scene, from_upload
 from .fieldreport import field_sheets
 from .intake import commit_capture_batch, example_manifest, stage_capture_batch
+from .mounting import back_check, plan_mounting_slip
 from .restore import create_restored_survey, receipt
 from .survey_index import GROUPS, REVIEW_OPTIONS, event_timeline, search_saved
 from .operations import TOOLS, compute, known_operation, reproduce
@@ -60,6 +61,41 @@ def image_response(rgb, used=None):
 def download(data, mime, name):
     safe = re.sub(r"[^a-zA-Z0-9_.-]+", "-", name).strip("-")[:115] or "evidence"
     return send_file(BytesIO(data), mimetype=mime, as_attachment=True, download_name=safe)
+
+
+def _mounting_back_check(store, slip, data):
+    """Bind the two same-ruler photographs and run the affine back-check."""
+    required = (
+        "before_capture_id", "after_capture_id", "before_origins", "after_origins",
+        "before_radial_axis", "after_radial_axis",
+    )
+    missing = [name for name in required if not data.get(name)]
+    before_handle = after_handle = None
+    if data.get("before_capture_id"):
+        before_handle = store.find_capture(data["before_capture_id"], slip["workspace_id"])
+    if data.get("after_capture_id"):
+        after_handle = store.find_capture(data["after_capture_id"], slip["workspace_id"])
+    if before_handle is not None and after_handle is not None:
+        data = dict(data)
+        data.setdefault("mm_per_pixel_before", before_handle.measurement.mm_per_pixel)
+        data.setdefault("mm_per_pixel_after", after_handle.measurement.mm_per_pixel)
+    if missing:
+        return {
+            "title": "Mounting slip back-check",
+            "status": "incomplete",
+            "missing_evidence": missing,
+            "conforms": False,
+            "reason": "Mounting evidence is still missing: " + ", ".join(missing) + ". Retake or re-read before verifying.",
+        }
+    if before_handle is None or after_handle is None:
+        return {
+            "title": "Mounting slip back-check",
+            "status": "incomplete",
+            "missing_evidence": ["before_capture_id", "after_capture_id"],
+            "conforms": False,
+            "reason": "Choose the fixed-before-conditioning and returned same-ruler photographs before verifying.",
+        }
+    return back_check(slip["report"], data)
 
 
 def create_app(data_root=None):
@@ -343,6 +379,59 @@ def create_app(data_root=None):
         spots = store.spot_readings(capture_id)
         return jsonify(replay_spots(store.load_frame(capture), spots))
 
+    # ------------------------------------------------------------------
+    # Conditioning mounting slips: planned geometry and affine back-checks
+    # ------------------------------------------------------------------
+
+    @app.post("/api/workspaces/<workspace_id>/mounting/plan")
+    def mounting_plan(workspace_id):
+        store.find_workspace(workspace_id)
+        data = payload()
+        report = plan_mounting_slip(data)
+        return jsonify(spec=data, report=report)
+
+    @app.post("/api/workspaces/<workspace_id>/mounting/slips")
+    def mounting_slip_create(workspace_id):
+        store.find_workspace(workspace_id)
+        data = payload()
+        report = plan_mounting_slip(data)
+        slip = store.create_mounting_slip(workspace_id, data, report)
+        return jsonify(slip), 201
+
+    @app.get("/api/workspaces/<workspace_id>/mounting/slips")
+    def mounting_slip_list(workspace_id):
+        return jsonify(slips=store.list_mounting_slips(workspace_id))
+
+    @app.get("/api/mounting/slips/<slip_id>")
+    def mounting_slip_read(slip_id):
+        slip = store.find_mounting_slip(slip_id)
+        store.verify_mounting_slip(slip)
+        return jsonify(slip=slip, checks=store.list_mounting_checks(slip_id))
+
+    @app.post("/api/mounting/slips/<slip_id>/check/preview")
+    def mounting_check_preview(slip_id):
+        slip = store.find_mounting_slip(slip_id)
+        store.verify_mounting_slip(slip)
+        data = payload()
+        report = _mounting_back_check(store, slip, data)
+        return jsonify(report=report, request=data)
+
+    @app.post("/api/mounting/slips/<slip_id>/check")
+    def mounting_check_create(slip_id):
+        slip = store.find_mounting_slip(slip_id)
+        store.verify_mounting_slip(slip)
+        data = payload()
+        report = _mounting_back_check(store, slip, data)
+        if report["status"] == "incomplete":
+            raise InputError("Mounting evidence is still missing: " + ", ".join(report["missing_evidence"]) + ".")
+        before_id = data.get("before_capture_id") or None
+        after_id = data.get("after_capture_id") or None
+        check = store.create_mounting_check(slip, before_id, after_id, data, report)
+        return jsonify(check), 201
+
+    @app.get("/api/mounting/checks/<check_id>")
+    def mounting_check_read(check_id):
+        return jsonify(check=store.find_mounting_check(check_id))
 
     return app
 

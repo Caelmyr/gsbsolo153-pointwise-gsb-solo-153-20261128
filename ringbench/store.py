@@ -49,6 +49,17 @@ CREATE TABLE IF NOT EXISTS spot(
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS spots_by_capture ON spot(capture_id);
+CREATE TABLE IF NOT EXISTS mounting_slip(
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  spec TEXT NOT NULL, report TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mounting_slips_by_workspace ON mounting_slip(workspace_id);
+CREATE TABLE IF NOT EXISTS mounting_check(
+  id TEXT PRIMARY KEY, slip_id TEXT NOT NULL REFERENCES mounting_slip(id),
+  before_capture_id TEXT REFERENCES capture(id), after_capture_id TEXT REFERENCES capture(id),
+  request TEXT NOT NULL, report TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mounting_checks_by_slip ON mounting_check(slip_id);
 """
 
 
@@ -463,3 +474,114 @@ class WorkspaceStore:
         with closing(self.connect()) as conn:
             rows = conn.execute("SELECT * FROM review WHERE result_id=? ORDER BY revision", (result.id,)).fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Conditioning mounting slips and their same-ruler back-checks
+    # ------------------------------------------------------------------
+
+    MOUNTING_SLIP_LIMIT = 40
+    MOUNTING_CHECK_LIMIT = 120
+
+    def list_mounting_slips(self, workspace_id):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM mounting_slip WHERE workspace_id=? ORDER BY created_at DESC,id", (key,)
+            ).fetchall()
+        return [self._mounting_slip_public(row) for row in rows]
+
+    @staticmethod
+    def _mounting_slip_public(row):
+        return {
+            "id": row["id"],
+            "workspace_id": row["workspace_id"],
+            "spec": json.loads(row["spec"]),
+            "report": json.loads(row["report"]),
+            "fingerprint": row["fingerprint"],
+            "created_at": row["created_at"],
+        }
+
+    def find_mounting_slip(self, slip_id, workspace_id=None):
+        key = record_id(slip_id, "mounting slip")
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM mounting_slip WHERE id=?", (key,)).fetchone()
+        if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
+            raise MissingRecord("The mounting slip no longer exists.")
+        return self._mounting_slip_public(row)
+
+    def create_mounting_slip(self, workspace_id, spec, report):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        identity = uuid4().hex
+        fingerprint = hash_data(
+            json_text({"spec": spec, "report": report}).encode("utf-8")
+        )
+        with self.transaction() as conn:
+            count = conn.execute("SELECT count(*) FROM mounting_slip WHERE workspace_id=?", (key,)).fetchone()[0]
+            if count >= self.MOUNTING_SLIP_LIMIT:
+                raise InputError("This survey has reached its mounting slip limit.")
+            conn.execute(
+                "INSERT INTO mounting_slip VALUES (?,?,?,?,?,?)",
+                (identity, key, json_text(spec), json_text(report), fingerprint, now_iso()),
+            )
+        return self.find_mounting_slip(identity)
+
+    def verify_mounting_slip(self, slip):
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM mounting_slip WHERE id=?", (slip["id"],)).fetchone()
+        if row is None:
+            raise MissingRecord("The mounting slip no longer exists.")
+        expected = hash_data(
+            json_text({"spec": json.loads(row["spec"]), "report": json.loads(row["report"])}).encode("utf-8")
+        )
+        if row["fingerprint"] != expected or slip["fingerprint"] != expected:
+            raise BrokenEvidence("The mounting slip fingerprint does not match its stored record.")
+
+    def list_mounting_checks(self, slip_id):
+        slip = self.find_mounting_slip(slip_id)
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM mounting_check WHERE slip_id=? ORDER BY created_at DESC,id DESC", (slip_id,)
+            ).fetchall()
+        return [self._mounting_check_public(row) for row in rows]
+
+    @staticmethod
+    def _mounting_check_public(row):
+        return {
+            "id": row["id"],
+            "slip_id": row["slip_id"],
+            "before_capture_id": row["before_capture_id"],
+            "after_capture_id": row["after_capture_id"],
+            "request": json.loads(row["request"]),
+            "report": json.loads(row["report"]),
+            "status": row["status"],
+            "created_at": row["created_at"],
+        }
+
+    def find_mounting_check(self, check_id):
+        key = record_id(check_id, "mounting check")
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM mounting_check WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise MissingRecord("The mounting back-check no longer exists.")
+        return self._mounting_check_public(row)
+
+    def create_mounting_check(self, slip, before_capture_id, after_capture_id, request, report):
+        self.verify_mounting_slip(slip)
+        identity = uuid4().hex
+        status = report["status"]
+        with self.transaction() as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM mounting_check WHERE slip_id=?", (slip["id"],)
+            ).fetchone()[0]
+            if count >= self.MOUNTING_CHECK_LIMIT:
+                raise InputError("This mounting slip has reached its back-check limit.")
+            conn.execute(
+                "INSERT INTO mounting_check VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    identity, slip["id"], before_capture_id, after_capture_id,
+                    json_text(request), json_text(report), status, now_iso(),
+                ),
+            )
+        return self.find_mounting_check(identity)

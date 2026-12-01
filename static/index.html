@@ -7,6 +7,7 @@
   <title>RingBench · Wood section inspection</title>
   <link rel="stylesheet" href="/assets/survey.css">
   <script src="/assets/survey.js" defer></script>
+  <script src="/assets/mounting.js" defer></script>
 </head>
 <body>
   <header class="masthead">
@@ -38,6 +39,7 @@
     <div class="centre">
       <nav class="tabs" aria-label="Workbench views">
         <button id="measure-tab" aria-current="page">Measure</button>
+        <button id="mounting-tab">Mounting bench</button>
         <button id="results-tab">Saved findings <span id="result-count"></span></button>
         <button id="exchange-tab">Exchange</button>
       </nav>
@@ -65,6 +67,73 @@
           <div><span id="drawing-instructions"></span><span id="marks-status"></span></div>
           <p id="point-reading"></p>
         </div>
+      </section>
+      <section id="mounting-panel" hidden>
+        <section class="section-head">
+          <h2>Conditioning mounting bench</h2>
+          <p>Plan the mount from the original grain axis and bench-fixed ruler directions, then back-check the returned specimen with one plane affine transform on four numbered same-ruler origins.</p>
+        </section>
+        <div class="mounting-columns">
+          <form id="mounting-plan-form" class="mounting-card">
+            <h3>1 · Mounting slip</h3>
+            <label>Sample reference<input name="sample_reference" maxlength="80" placeholder="Wood batch / specimen plate"></label>
+            <div class="form-columns">
+              <label>Radial retention<input name="radial_retention" type="number" step="any" min="0.5" max="1" value="0.98" required></label>
+              <label>Tangential retention<input name="tangential_retention" type="number" step="any" min="0.5" max="1" value="0.90" required></label>
+              <label>Minimum ruler retention<input name="minimum_retention" type="number" step="any" min="0.5" max="1" value="0.945" required></label>
+            </div>
+            <h4>Bench rulers (bench frame does not rotate)</h4>
+            <div id="mounting-rulers"></div>
+            <p class="field-hint">Angles are measured counter-clockwise from the bench horizontal positive vector. The horizontal ruler at 0° is always protected.</p>
+            <div class="tool-actions">
+              <button type="button" id="mounting-preview">Plan mount</button>
+              <button type="button" id="mounting-save" class="primary">Save finding</button>
+            </div>
+            <p id="mounting-plan-notice" class="field-hint" aria-live="polite"></p>
+            <div id="mounting-plan-result"></div>
+          </form>
+
+          <form id="mounting-check-form" class="mounting-card">
+            <h3>2 · Back-check on return</h3>
+            <label>Mounting slip<select id="mounting-slip-select"></select></label>
+            <div class="form-columns">
+              <label>Before conditioning photo<select id="mounting-before-capture"></select></label>
+              <label>After conditioning photo<select id="mounting-after-capture"></select></label>
+            </div>
+            <div class="form-columns">
+              <label>Orientation tolerance (°)<input name="orientation_tolerance_deg" type="number" step="any" min="0.05" max="15" value="1"></label>
+              <label>Fourth-origin tolerance (mm)<input name="point_tolerance_mm" type="number" step="any" min="0.001" max="5" value="0.1"></label>
+              <label>Held-out origin<select name="check_origin"><option>1</option><option>2</option><option>3</option><option selected>4</option></select></label>
+            </div>
+            <h4>Mark on the two photographs</h4>
+            <div class="mounting-marker-tools" role="group" aria-label="Marking mode">
+              <button type="button" class="marker-mode" data-mode="before_origins">Before · 4 origins</button>
+              <button type="button" class="marker-mode" data-mode="after_origins">After · 4 origins</button>
+              <button type="button" class="marker-mode" data-mode="before_radial_axis">Before · radial axis (2)</button>
+              <button type="button" class="marker-mode" data-mode="after_radial_axis">After · radial axis (2)</button>
+              <button type="button" id="mounting-clear-marks">Clear current marks</button>
+            </div>
+            <div class="image-stage mounting-stage" id="mounting-stage">
+              <p id="mounting-empty">Choose before and after photographs, then pick a marking mode.</p>
+              <div id="mounting-figure" hidden><img id="mounting-image" alt="Mounting back-check photograph"><canvas id="mounting-overlay"></canvas></div>
+            </div>
+            <p id="mounting-mark-status" class="field-hint"></p>
+            <details>
+              <summary>Advanced coordinates (JSON)</summary>
+              <textarea id="mounting-advanced" rows="5" placeholder='{"before_origins":[[x,y],...],"after_origins":[[x,y],...],"before_radial_axis":[[x,y],[x,y]],"after_radial_axis":[[x,y],[x,y]]}'></textarea>
+            </details>
+            <div class="tool-actions">
+              <button type="button" id="mounting-check-preview">Preview back-check</button>
+              <button type="button" id="mounting-check-save" class="primary">Verify</button>
+            </div>
+            <p id="mounting-check-notice" class="field-hint" aria-live="polite"></p>
+            <div id="mounting-check-result"></div>
+          </form>
+        </div>
+        <section class="mounting-card">
+          <h3>Saved mounting slips and back-checks</h3>
+          <div id="mounting-slip-list" class="findings"></div>
+        </section>
       </section>
       <section id="results-panel" hidden>
         <section class="section-head"><h2>Saved findings</h2><p>Inspect recorded evidence, review findings and download the measured data.</p></section>
